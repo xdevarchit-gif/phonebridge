@@ -2,6 +2,26 @@ import AppKit
 import ServiceManagement
 import SwiftUI
 
+/// View state kept in one shared object instead of SwiftUI view state, so the app builds with
+/// Apple's Command Line Tools alone (their SwiftUI macro plugin ships only with Xcode).
+final class UIState: ObservableObject {
+    static let shared = UIState()
+
+    @Published var section: Pane = .home
+    @Published var selected: Int?
+    @Published var composingNew = false
+    @Published var newTo = ""
+    @Published var draft = ""
+    @Published var search = ""
+    @Published var missedOnly = false
+    @Published var keypadNumber = ""
+    @Published var menuNumber = ""
+    @Published var devices: [HandsFree.Device] = []
+    @Published var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @Published var addresses: [String] = []
+    @Published var pulse = false
+}
+
 // MARK: - Theme
 
 enum Theme {
@@ -84,15 +104,15 @@ enum Pane: String, CaseIterable, Identifiable {
 
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
-    @State private var section: Pane = .home
+    @ObservedObject private var ui = UIState.shared
 
     var body: some View {
         HStack(spacing: 0) {
-            Sidebar(section: $section)
+            Sidebar(section: $ui.section)
                 .frame(width: 228)
             Group {
-                switch section {
-                case .home: HomeView(section: $section)
+                switch ui.section {
+                case .home: HomeView(section: $ui.section)
                 case .messages: MessagesView()
                 case .calls: CallsView()
                 case .keypad: KeypadView()
@@ -494,39 +514,35 @@ struct EmptyState: View {
 // MARK: - Messages
 
 struct MessagesView: View {
+    @ObservedObject private var ui = UIState.shared
     @EnvironmentObject var model: AppModel
-    @State private var selected: Int?
-    @State private var composingNew = false
-    @State private var newTo = ""
-    @State private var draft = ""
-    @State private var search = ""
 
     private var filtered: [Conversation] {
-        guard !search.isEmpty else { return model.conversations }
+        guard !ui.search.isEmpty else { return model.conversations }
         return model.conversations.filter {
-            $0.title.localizedCaseInsensitiveContains(search) || $0.address.contains(search)
-                || ($0.last?.body.localizedCaseInsensitiveContains(search) ?? false)
+            $0.title.localizedCaseInsensitiveContains(ui.search) || $0.address.contains(ui.search)
+                || ($0.last?.body.localizedCaseInsensitiveContains(ui.search) ?? false)
         }
     }
 
     private var current: Conversation? {
-        model.conversations.first { $0.id == selected }
+        model.conversations.first { $0.id == ui.selected }
     }
 
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 HStack {
-                    TextField("Search", text: $search).textFieldStyle(.roundedBorder)
+                    TextField("Search", text: $ui.search).textFieldStyle(.roundedBorder)
                     Button {
-                        composingNew = true
-                        selected = nil
-                        newTo = ""
+                        ui.composingNew = true
+                        ui.selected = nil
+                        ui.newTo = ""
                     } label: { Image(systemName: "square.and.pencil") }
                         .help("New message")
                 }
                 .padding(10)
-                List(selection: $selected) {
+                List(selection: $ui.selected) {
                     ForEach(filtered) { c in
                         HStack(spacing: 10) {
                             Avatar(name: c.title)
@@ -554,16 +570,16 @@ struct MessagesView: View {
             Divider()
 
             VStack(spacing: 0) {
-                if composingNew {
+                if ui.composingNew {
                     HStack {
                         Text("To:").foregroundStyle(.secondary)
-                        TextField("Phone number", text: $newTo).textFieldStyle(.plain)
+                        TextField("Phone number", text: $ui.newTo).textFieldStyle(.plain)
                     }
                     .padding(12)
                     Divider()
                     suggestions
                     Spacer()
-                    composer(to: newTo)
+                    composer(to: ui.newTo)
                 } else if let c = current {
                     HStack {
                         Avatar(name: c.title, size: 30)
@@ -585,13 +601,13 @@ struct MessagesView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onChange(of: selected) { value in
-            if value != nil { composingNew = false }
+        .onChange(of: ui.selected) { value in
+            if value != nil { ui.composingNew = false }
         }
     }
 
     @ViewBuilder private var suggestions: some View {
-        let q = newTo.trimmingCharacters(in: .whitespaces)
+        let q = ui.newTo.trimmingCharacters(in: .whitespaces)
         if !q.isEmpty {
             let digits = q.filter { $0.isNumber }
             let matches = model.contacts.filter { c in
@@ -600,7 +616,7 @@ struct MessagesView: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(matches)) { c in
                     Button {
-                        newTo = c.number
+                        ui.newTo = c.number
                     } label: {
                         HStack {
                             Avatar(name: c.name, size: 26)
@@ -638,7 +654,7 @@ struct MessagesView: View {
 
     private func composer(to address: String) -> some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField("Text message", text: $draft, axis: .vertical)
+            TextField("Text message", text: $ui.draft, axis: .vertical)
                 .lineLimit(1...5)
                 .textFieldStyle(.plain)
                 .padding(.horizontal, 12).padding(.vertical, 8)
@@ -648,20 +664,20 @@ struct MessagesView: View {
                 Image(systemName: "arrow.up.circle.fill").font(.system(size: 26))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(draft.isEmpty || address.isEmpty ? Color.secondary : Theme.accent)
-            .disabled(draft.isEmpty || address.isEmpty)
+            .foregroundStyle(ui.draft.isEmpty || address.isEmpty ? Color.secondary : Theme.accent)
+            .disabled(ui.draft.isEmpty || address.isEmpty)
         }
         .padding(10)
     }
 
     private func send(to address: String) {
         let to = address.trimmingCharacters(in: .whitespaces)
-        guard !to.isEmpty, !draft.isEmpty else { return }
-        model.sendSMS(to: to, body: draft)
-        draft = ""
-        if composingNew {
-            composingNew = false
-            selected = model.conversations.first { phoneKey($0.address) == phoneKey(to) }?.id
+        guard !to.isEmpty, !ui.draft.isEmpty else { return }
+        model.sendSMS(to: to, body: ui.draft)
+        ui.draft = ""
+        if ui.composingNew {
+            ui.composingNew = false
+            ui.selected = model.conversations.first { phoneKey($0.address) == phoneKey(to) }?.id
         }
     }
 }
@@ -691,18 +707,18 @@ struct Bubble: View {
 // MARK: - Calls
 
 struct CallsView: View {
+    @ObservedObject private var ui = UIState.shared
     @EnvironmentObject var model: AppModel
-    @State private var missedOnly = false
 
     private var shown: [CallEntry] {
-        missedOnly ? model.callLog.filter { $0.type == 3 } : model.callLog
+        ui.missedOnly ? model.callLog.filter { $0.type == 3 } : model.callLog
     }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
                 PaneHeader(title: "Calls", subtitle: "Tap the green button to call back from your phone")
-                Picker("", selection: $missedOnly) {
+                Picker("", selection: $ui.missedOnly) {
                     Text("All").tag(false)
                     Text("Missed").tag(true)
                 }
@@ -712,7 +728,7 @@ struct CallsView: View {
                 .padding(.trailing, 22)
             }
             if shown.isEmpty {
-                EmptyState(icon: "phone", title: missedOnly ? "No missed calls" : "No recent calls")
+                EmptyState(icon: "phone", title: ui.missedOnly ? "No missed calls" : "No recent calls")
             } else {
                 List(shown) { c in
                     HStack(spacing: 12) {
@@ -775,8 +791,8 @@ struct DialKey: Identifiable {
 }
 
 struct KeypadView: View {
+    @ObservedObject private var ui = UIState.shared
     @EnvironmentObject var model: AppModel
-    @State private var number = ""
     private let keys: [DialKey] = [
         DialKey(id: "1", letters: ""), DialKey(id: "2", letters: "ABC"), DialKey(id: "3", letters: "DEF"),
         DialKey(id: "4", letters: "GHI"), DialKey(id: "5", letters: "JKL"), DialKey(id: "6", letters: "MNO"),
@@ -785,7 +801,7 @@ struct KeypadView: View {
     ]
 
     private var matches: [Contact] {
-        let q = number.trimmingCharacters(in: .whitespaces)
+        let q = ui.keypadNumber.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return Array(model.contacts.prefix(8)) }
         let digits = q.filter { $0.isNumber }
         let found = model.contacts.filter { c in
@@ -814,7 +830,7 @@ struct KeypadView: View {
 
     private var pad: some View {
         VStack(spacing: 14) {
-            TextField("Name or number", text: $number)
+            TextField("Name or number", text: $ui.keypadNumber)
                 .textFieldStyle(.plain)
                 .font(.system(size: 26, weight: .medium))
                 .multilineTextAlignment(.center)
@@ -822,7 +838,7 @@ struct KeypadView: View {
                 .onSubmit { call() }
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(70), spacing: 16), count: 3), spacing: 12) {
                 ForEach(keys) { key in
-                    Button { number.append(key.id) } label: {
+                    Button { ui.keypadNumber.append(key.id) } label: {
                         VStack(spacing: 0) {
                             Text(key.id).font(.system(size: 24, weight: .regular))
                             Text(key.letters).font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
@@ -840,11 +856,11 @@ struct KeypadView: View {
                 Button(action: call) {
                     Image(systemName: "phone.fill").font(.system(size: 24)).foregroundStyle(.white)
                         .frame(width: 70, height: 70)
-                        .background(Color.green.opacity(number.isEmpty ? 0.4 : 1), in: Circle())
+                        .background(Color.green.opacity(ui.keypadNumber.isEmpty ? 0.4 : 1), in: Circle())
                 }
                 .buttonStyle(PressScale())
-                .disabled(number.isEmpty)
-                Button { if !number.isEmpty { number.removeLast() } } label: {
+                .disabled(ui.keypadNumber.isEmpty)
+                Button { if !ui.keypadNumber.isEmpty { ui.keypadNumber.removeLast() } } label: {
                     Image(systemName: "delete.left").font(.system(size: 20)).frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -854,7 +870,7 @@ struct KeypadView: View {
     }
 
     private var contactsCard: some View {
-        Card(title: number.isEmpty ? "Contacts" : "Matching contacts") {
+        Card(title: ui.keypadNumber.isEmpty ? "Contacts" : "Matching contacts") {
             if matches.isEmpty {
                 Text(model.contacts.isEmpty ? "Contacts appear here once the phone is connected" : "No matching contact")
                     .foregroundStyle(.secondary).font(.callout)
@@ -879,7 +895,7 @@ struct KeypadView: View {
     }
 
     private func call() {
-        let q = number.trimmingCharacters(in: .whitespaces)
+        let q = ui.keypadNumber.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return }
         // A typed name calls the first matching contact; anything else is dialled as typed.
         if q.contains(where: { $0.isLetter }), let first = matches.first {
@@ -887,7 +903,7 @@ struct KeypadView: View {
         } else {
             model.dial(q)
         }
-        number = ""
+        ui.keypadNumber = ""
     }
 }
 
@@ -932,11 +948,9 @@ struct NotificationsView: View {
 // MARK: - Settings
 
 struct SettingsView: View {
+    @ObservedObject private var ui = UIState.shared
     @EnvironmentObject var model: AppModel
     @ObservedObject private var handsFree = AppModel.shared.handsFree
-    @State private var devices: [HandsFree.Device] = []
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
-    @State private var addresses = localIPv4Addresses()
 
     var body: some View {
         Form {
@@ -951,7 +965,7 @@ struct SettingsView: View {
                 Text("In PhoneBridge on the phone tap Scan QR code and point it at this square, or type the code. Both devices must be on the same Wi-Fi. A new code disconnects the phone until you scan again.")
                     .font(.callout).foregroundStyle(.secondary)
                 LabeledContent("Status", value: model.connected ? "Connected to \(model.phoneName)" : "Waiting for the phone")
-                LabeledContent("This Mac's address", value: addresses.isEmpty ? "No network" : addresses.joined(separator: ", "))
+                LabeledContent("This Mac's address", value: ui.addresses.isEmpty ? "No network" : ui.addresses.joined(separator: ", "))
             }
 
             SwiftUI.Section("Talk on the Mac (Bluetooth)") {
@@ -960,7 +974,7 @@ struct SettingsView: View {
                     set: { model.connectBluetooth($0) }
                 )) {
                     Text("Off — talk on the phone").tag("")
-                    ForEach(devices) { d in Text(d.name).tag(d.id) }
+                    ForEach(ui.devices) { d in Text(d.name).tag(d.id) }
                 }
                 LabeledContent("Bluetooth", value: handsFree.status)
                 if handsFree.connected {
@@ -975,8 +989,8 @@ struct SettingsView: View {
 
             SwiftUI.Section("General") {
                 Toggle("Show phone app notifications on this Mac", isOn: $model.mirrorNotifs)
-                Toggle("Open PhoneBridge when I log in", isOn: $launchAtLogin)
-                    .onChange(of: launchAtLogin) { on in
+                Toggle("Open PhoneBridge when I log in", isOn: $ui.launchAtLogin)
+                    .onChange(of: ui.launchAtLogin) { on in
                         do {
                             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
                         } catch {
@@ -992,8 +1006,8 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .onAppear {
-            devices = handsFree.pairedDevices()
-            addresses = localIPv4Addresses()
+            ui.devices = handsFree.pairedDevices()
+            ui.addresses = localIPv4Addresses()
         }
     }
 }

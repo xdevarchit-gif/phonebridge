@@ -49,9 +49,9 @@ struct PhoneBridgeApp: App {
 }
 
 struct MenuBarView: View {
+    @ObservedObject private var ui = UIState.shared
     @EnvironmentObject var model: AppModel
     @Environment(\.openWindow) private var openWindow
-    @State private var number = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -84,14 +84,14 @@ struct MenuBarView: View {
                 }
             } else {
                 HStack {
-                    TextField("Dial a number", text: $number)
+                    TextField("Dial a number", text: $ui.menuNumber)
                         .textFieldStyle(.roundedBorder)
-                        .onSubmit { model.dial(number); number = "" }
+                        .onSubmit { model.dial(ui.menuNumber); ui.menuNumber = "" }
                     Button {
-                        model.dial(number); number = ""
+                        model.dial(ui.menuNumber); ui.menuNumber = ""
                     } label: { Image(systemName: "phone.fill") }
                         .tint(.green).buttonStyle(.borderedProminent)
-                        .disabled(number.isEmpty)
+                        .disabled(ui.menuNumber.isEmpty)
                 }
             }
 

@@ -103,9 +103,9 @@ final class CallPanelController {
 }
 
 struct CallBanner: View {
+    @ObservedObject private var ui = UIState.shared
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var state: BannerState
-    @State private var pulse = false
 
     private var ringing: Bool { state.call?.state == "ringing" && !state.ended }
 
@@ -115,8 +115,8 @@ struct CallBanner: View {
                 if ringing {
                     Circle().stroke(Color.green.opacity(0.55), lineWidth: 2)
                         .frame(width: 50, height: 50)
-                        .scaleEffect(pulse ? 1.35 : 1)
-                        .opacity(pulse ? 0 : 0.9)
+                        .scaleEffect(ui.pulse ? 1.35 : 1)
+                        .opacity(ui.pulse ? 0 : 0.9)
                 }
                 Avatar(name: state.call?.title ?? "", size: 48)
             }
@@ -161,9 +161,9 @@ struct CallBanner: View {
     }
 
     private func startPulse() {
-        pulse = false
+        ui.pulse = false
         guard ringing else { return }
-        withAnimation(.easeOut(duration: 1.3).repeatForever(autoreverses: false)) { pulse = true }
+        withAnimation(.easeOut(duration: 1.3).repeatForever(autoreverses: false)) { ui.pulse = true }
     }
 
     @ViewBuilder private var subtitle: some View {
