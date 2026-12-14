@@ -8,7 +8,11 @@ permissions:
   contents: write
 jobs:
   build:
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15, macos-14]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Build
@@ -19,11 +23,12 @@ jobs:
           ditto -c -k --keepParent build/PhoneBridge.app PhoneBridge-mac.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: PhoneBridge-mac
+          name: PhoneBridge-mac-${{ matrix.os }}
           path: mac/PhoneBridge-mac.zip
       - name: Publish download
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete latest --yes --cleanup-tag || true
-          gh release create latest mac/PhoneBridge-mac.zip --title "PhoneBridge for Mac" --notes "Built from ${GITHUB_SHA::7}"
+          gh release create latest --title "PhoneBridge for Mac" --notes "Latest build" || true
+          gh release upload latest mac/PhoneBridge-mac.zip --clobber
+          gh release edit latest --notes "Built from ${GITHUB_SHA::7}"
