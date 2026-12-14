@@ -154,6 +154,9 @@ final class AppModel: ObservableObject {
     private var lastSeen = Date()
     private var pingTimer: Timer?
     private var dialTimer: Timer?
+    /// True when this call was answered or dialled on the Mac, so its sound should come to the Mac.
+    private var wantsMacAudio = false
+    private var phoneBluetoothName = ""
     private var pendingID = -1
     private var started = false
 
@@ -206,7 +209,7 @@ final class AppModel: ObservableObject {
                 self.setCall(nil)
             }
         }
-        if !bluetoothAddress.isEmpty { handsFree.connect(address: bluetoothAddress) }
+        ensureBluetooth()
     }
 
     // MARK: helpers
@@ -237,6 +240,42 @@ final class AppModel: ObservableObject {
         } else {
             Ringtone.sound?.stop()
         }
+        if new == nil {
+            wantsMacAudio = false
+        } else {
+            // Have the Bluetooth link ready before the call is answered.
+            ensureBluetooth()
+            if new?.state == "active" && wantsMacAudio { moveAudioToMac() }
+        }
+    }
+
+    /// Connects to the phone over Bluetooth (needed for talking on the Mac). The phone is picked
+    /// automatically from the Mac's paired Bluetooth devices unless one was chosen in Settings.
+    func ensureBluetooth() {
+        if handsFree.connected || handsFree.connecting { return }
+        var address = bluetoothAddress
+        if address.isEmpty {
+            let paired = handsFree.pairedDevices()
+            let wanted = phoneBluetoothName.lowercased()
+            let brand = phoneName.split(separator: " ").first.map { String($0).lowercased() } ?? ""
+            let model = phoneName.split(separator: " ").last.map { String($0).lowercased() } ?? ""
+            let match = paired.first { !wanted.isEmpty && $0.name.lowercased() == wanted }
+                ?? paired.first { !model.isEmpty && $0.name.lowercased().contains(model) }
+                ?? paired.first { !brand.isEmpty && $0.name.lowercased().contains(brand) }
+            address = match?.id ?? ""
+        }
+        if !address.isEmpty { handsFree.connect(address: address) }
+    }
+
+    private func moveAudioToMac() {
+        // The phone needs a moment after the call connects before it accepts the request.
+        for delay in [0.3, 1.5, 3.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self = self, self.wantsMacAudio, self.call?.state == "active",
+                      self.handsFree.connected, !self.handsFree.audioOnMac else { return }
+                self.handsFree.audioToMac()
+            }
+        }
     }
 
     private func notify(title: String, subtitle: String = "", body: String) {
@@ -258,7 +297,9 @@ final class AppModel: ObservableObject {
         switch str(msg["t"]) {
         case "hello":
             phoneName = str(msg["device"])
+            phoneBluetoothName = str(msg["btname"])
             applyStatus(msg)
+            ensureBluetooth()
             server.send(["t": "welcome", "name": Host.current().localizedName ?? "Mac"])
         case "status":
             applyStatus(msg)
@@ -363,6 +404,7 @@ final class AppModel: ObservableObject {
             lastError = "Your phone is not connected. Open PhoneBridge on the phone and check it says Connected."
             return
         }
+        wantsMacAudio = true
         setCall(CallInfo(state: "dialing", number: number, name: name(for: number), since: Date(), outgoing: true))
         // If the phone never reports the call, stop showing "Calling…" and say why.
         dialTimer?.invalidate()
@@ -376,6 +418,7 @@ final class AppModel: ObservableObject {
     func answer() {
         if connected { server.send(["t": "answer"]) } else { _ = handsFree.accept() }
         // Show the change at once; the phone confirms a moment later.
+        wantsMacAudio = true
         if var c = call, c.state == "ringing" {
             c.state = "active"
             c.since = Date()
@@ -413,6 +456,6 @@ final class AppModel: ObservableObject {
 
     func connectBluetooth(_ address: String) {
         bluetoothAddress = address
-        if address.isEmpty { handsFree.disconnect() } else { handsFree.connect(address: address) }
+        if address.isEmpty { handsFree.disconnect(); ensureBluetooth() } else { handsFree.connect(address: address) }
     }
 }

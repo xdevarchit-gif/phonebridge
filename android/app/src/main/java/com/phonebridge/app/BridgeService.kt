@@ -207,7 +207,11 @@ class BridgeService : Service() {
                 socket = s
                 out = DataOutputStream(BufferedOutputStream(s.getOutputStream()))
                 val input = DataInputStream(BufferedInputStream(s.getInputStream()))
-                send(statusJson("hello").put("device", Build.MANUFACTURER.replaceFirstChar { it.uppercase() } + " " + Build.MODEL))
+                send(
+                    statusJson("hello")
+                        .put("device", Build.MANUFACTURER.replaceFirstChar { it.uppercase() } + " " + Build.MODEL)
+                        .put("btname", bluetoothName())
+                )
 
                 while (running) {
                     val len = input.readInt()
@@ -313,6 +317,14 @@ class BridgeService : Service() {
             .put("charging", bm.isCharging)
             .put("ringer", ringer)
             .put("sims", JSONArray(subs().map { "SIM ${it.simSlotIndex + 1} · ${it.displayName ?: it.carrierName ?: ""}" }))
+    }
+
+    /** The name this phone shows in Bluetooth lists, so the Mac can find it among its paired devices. */
+    private fun bluetoothName(): String = try {
+        android.provider.Settings.Secure.getString(contentResolver, "bluetooth_name")
+            ?: android.provider.Settings.Global.getString(contentResolver, android.provider.Settings.Global.DEVICE_NAME) ?: ""
+    } catch (_: Exception) {
+        ""
     }
 
     /** Active SIM cards, in slot order. Empty without the Phone permission. */

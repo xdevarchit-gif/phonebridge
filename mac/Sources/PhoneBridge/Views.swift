@@ -973,7 +973,7 @@ struct SettingsView: View {
                     get: { model.bluetoothAddress },
                     set: { model.connectBluetooth($0) }
                 )) {
-                    Text("Off — talk on the phone").tag("")
+                    Text("Automatic").tag("")
                     ForEach(ui.devices) { d in Text(d.name).tag(d.id) }
                 }
                 LabeledContent("Bluetooth", value: handsFree.status)
@@ -983,7 +983,7 @@ struct SettingsView: View {
                         Button("Move call audio to phone") { handsFree.audioToPhone() }
                     }
                 }
-                Text("First pair the phone with this Mac in System Settings → Bluetooth, then pick it here. Without this, calls are answered and dialled from the Mac but you talk on the phone itself.")
+                Text("To talk on the Mac, pair the phone once in System Settings → Bluetooth. PhoneBridge then finds it by itself. Without Bluetooth, calls are still answered and dialled from the Mac, but you talk on the phone.")
                     .font(.callout).foregroundStyle(.secondary)
             }
 

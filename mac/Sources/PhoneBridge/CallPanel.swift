@@ -17,7 +17,7 @@ final class CallPanelController {
     private var cancellable: AnyCancellable?
     private var visible = false
     private var hideWork: DispatchWorkItem?
-    private let size = NSSize(width: 392, height: 104)
+    private let size = NSSize(width: 348, height: 86)
 
     init(model: AppModel) {
         self.model = model
@@ -102,60 +102,98 @@ final class CallPanelController {
     }
 }
 
+/// Moving bars shown while a call is connected, like the voice indicator on an iPhone call.
+/// It is an animation that shows the call is live; it does not measure the real sound level.
+struct VoiceBars: View {
+    var color: Color = .green
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.08)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .center, spacing: 2.5) {
+                ForEach(0..<5, id: \.self) { i in
+                    Capsule()
+                        .fill(color)
+                        .frame(width: 2.5, height: VoiceBars.height(t, i))
+                }
+            }
+            .frame(width: 24, height: 18)
+        }
+    }
+
+    static func height(_ t: Double, _ i: Int) -> CGFloat {
+        let a = sin(t * 7.0 + Double(i) * 1.3)
+        let b = sin(t * 11.0 + Double(i) * 2.1)
+        let v = (a * 0.6 + b * 0.4 + 1.0) / 2.0
+        return CGFloat(4.0 + v * 13.0)
+    }
+}
+
 struct CallBanner: View {
     @ObservedObject private var ui = UIState.shared
+    @ObservedObject private var handsFree = AppModel.shared.handsFree
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var state: BannerState
 
     private var ringing: Bool { state.call?.state == "ringing" && !state.ended }
+    private var active: Bool { state.call?.state == "active" && !state.ended }
+    private let red = Color(red: 1.0, green: 0.27, blue: 0.23)
+    private let green = Color(red: 0.19, green: 0.82, blue: 0.35)
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             ZStack {
                 if ringing {
-                    Circle().stroke(Color.green.opacity(0.55), lineWidth: 2)
-                        .frame(width: 50, height: 50)
-                        .scaleEffect(ui.pulse ? 1.35 : 1)
+                    Circle().stroke(green.opacity(0.55), lineWidth: 2)
+                        .frame(width: 42, height: 42)
+                        .scaleEffect(ui.pulse ? 1.3 : 1)
                         .opacity(ui.pulse ? 0 : 0.9)
                 }
-                Avatar(name: state.call?.title ?? "", size: 48)
+                Avatar(name: state.call?.title ?? "", size: 40)
             }
-            .frame(width: 60, height: 60)
+            .frame(width: 48, height: 48)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(state.call?.title ?? "")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 subtitle
-                    .font(.system(size: 12))
+                    .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.65))
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
 
+            if active {
+                VoiceBars(color: green)
+                if handsFree.connected {
+                    circleButton(handsFree.audioOnMac ? "laptopcomputer" : "iphone", Color.white.opacity(0.18)) {
+                        if handsFree.audioOnMac { handsFree.audioToPhone() } else { handsFree.audioToMac() }
+                    }
+                    .help(handsFree.audioOnMac ? "Talking on this Mac. Click to move the call to the phone." : "Talking on the phone. Click to talk on this Mac.")
+                }
+            }
             if !state.ended {
+                circleButton("phone.down.fill", red) { model.hangUp() }
                 if ringing {
-                    pill("Decline", "phone.down.fill", Color(red: 1.0, green: 0.27, blue: 0.23)) { model.hangUp() }
-                    pill("Accept", "phone.fill", Color(red: 0.19, green: 0.82, blue: 0.35)) { model.answer() }
-                } else {
-                    pill("End", "phone.down.fill", Color(red: 1.0, green: 0.27, blue: 0.23)) { model.hangUp() }
+                    circleButton("phone.fill", green) { model.answer() }
                 }
             }
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 14)
-        .frame(width: 376, height: 80)
+        .padding(.leading, 8)
+        .padding(.trailing, 12)
+        .frame(width: 332, height: 64)
         .background(
             ZStack {
-                RoundedRectangle(cornerRadius: 24, style: .continuous).fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Color.black.opacity(0.45))
+                RoundedRectangle(cornerRadius: 20, style: .continuous).fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.black.opacity(0.45))
             }
         )
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Color.white.opacity(0.14)))
-        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.white.opacity(0.14)))
+        .shadow(color: .black.opacity(0.35), radius: 9, y: 4)
         .environment(\.colorScheme, .dark)
-        .frame(width: 392, height: 104)
+        .frame(width: 348, height: 86)
         .onAppear { startPulse() }
         .onChange(of: ringing) { _ in startPulse() }
     }
@@ -164,6 +202,11 @@ struct CallBanner: View {
         ui.pulse = false
         guard ringing else { return }
         withAnimation(.easeOut(duration: 1.3).repeatForever(autoreverses: false)) { ui.pulse = true }
+    }
+
+    private var place: String {
+        if handsFree.audioOnMac { return "on this Mac" }
+        return "on " + (model.phoneName.isEmpty ? "the phone" : model.phoneName)
     }
 
     @ViewBuilder private var subtitle: some View {
@@ -179,27 +222,23 @@ struct CallBanner: View {
             default:
                 TimelineView(.periodic(from: call.since, by: 1)) { ctx in
                     let s = max(0, Int(ctx.date.timeIntervalSince(call.since)))
-                    Text((call.outgoing ? "Calling · " : "On call · ") + String(format: "%02d:%02d", s / 60, s % 60))
+                    Text(String(format: "%02d:%02d", s / 60, s % 60) + " · " + place)
                         .monospacedDigit()
                 }
             }
         }
     }
 
-    private func pill(_ title: String, _ icon: String, _ color: Color, action: @escaping () -> Void) -> some View {
+    private func circleButton(_ icon: String, _ color: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(color, in: Circle())
-                Text(title).font(.system(size: 10, weight: .medium)).foregroundStyle(.white.opacity(0.8))
-            }
-            .contentShape(Rectangle())
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(color, in: Circle())
+                .contentShape(Circle())
         }
         .buttonStyle(PressScale())
-        .transition(.scale.combined(with: .opacity))
     }
 }
 

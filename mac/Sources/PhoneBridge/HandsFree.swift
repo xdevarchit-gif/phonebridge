@@ -12,6 +12,7 @@ final class HandsFree: NSObject, ObservableObject, IOBluetoothHandsFreeDeviceDel
     @Published var status = "Not connected"
     @Published var connected = false
     @Published var audioOnMac = false
+    private(set) var connecting = false
 
     var onIncoming: ((String) -> Void)?
     var onCallActive: ((Bool) -> Void)?
@@ -33,13 +34,17 @@ final class HandsFree: NSObject, ObservableObject, IOBluetoothHandsFreeDeviceDel
             return
         }
         status = "Connecting…"
+        connecting = true
         device = IOBluetoothHandsFreeDevice(device: bt, delegate: self)
         device?.connect()
+        // Give up quietly if the phone does not answer, so a later call can try again.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in self?.connecting = false }
     }
 
     func disconnect() {
         device?.disconnect()
         device = nil
+        connecting = false
         connected = false
         audioOnMac = false
         status = "Not connected"
@@ -71,6 +76,7 @@ final class HandsFree: NSObject, ObservableObject, IOBluetoothHandsFreeDeviceDel
     func handsFree(_ device: IOBluetoothHandsFree!, connected status: NSNumber!) {
         DispatchQueue.main.async {
             let ok = (status?.intValue ?? -1) == 0
+            self.connecting = false
             self.connected = ok
             self.status = ok ? "Connected — calls will use this Mac's speaker and microphone" : "Could not connect (error \(status?.intValue ?? -1))"
         }
