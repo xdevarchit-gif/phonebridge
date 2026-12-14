@@ -1,0 +1,98 @@
+import AppKit
+import SwiftUI
+import UserNotifications
+
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    private var callPanel: CallPanelController?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        AppModel.shared.start()
+        callPanel = CallPanelController(model: AppModel.shared)
+        if Bundle.main.bundleIdentifier != nil {
+            let center = UNUserNotificationCenter.current()
+            center.delegate = self
+            center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        }
+    }
+
+    // Keep running in the menu bar when the window is closed, so calls still come through.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
+    }
+}
+
+@main
+struct PhoneBridgeApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @ObservedObject private var model = AppModel.shared
+
+    var body: some Scene {
+        Window("PhoneBridge", id: "main") {
+            ContentView()
+                .environmentObject(model)
+                .frame(minWidth: 860, minHeight: 540)
+        }
+        .defaultSize(width: 1000, height: 660)
+
+        MenuBarExtra {
+            MenuBarView().environmentObject(model)
+        } label: {
+            Image(systemName: model.call != nil ? "phone.fill" : (model.connected ? "iphone" : "iphone.slash"))
+        }
+        .menuBarExtraStyle(.window)
+    }
+}
+
+struct MenuBarView: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.openWindow) private var openWindow
+    @State private var number = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            PhoneStatusView()
+
+            if let call = model.call {
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(call.title).font(.headline)
+                        Text(call.state == "ringing" ? "Incoming call" : (call.state == "dialing" ? "Calling…" : "On call"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if call.state == "ringing" {
+                        Button("Answer") { model.answer() }.tint(.green).buttonStyle(.borderedProminent)
+                    }
+                    Button(call.state == "ringing" ? "Decline" : "End") { model.hangUp() }
+                        .tint(.red).buttonStyle(.borderedProminent)
+                }
+            } else {
+                HStack {
+                    TextField("Dial a number", text: $number)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { model.dial(number); number = "" }
+                    Button {
+                        model.dial(number); number = ""
+                    } label: { Image(systemName: "phone.fill") }
+                        .tint(.green).buttonStyle(.borderedProminent)
+                        .disabled(number.isEmpty)
+                }
+            }
+
+            Divider()
+            Button("Open PhoneBridge") {
+                openWindow(id: "main")
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            Button("Find my phone") { model.findPhone() }.disabled(!model.connected)
+            Button("Quit") { NSApp.terminate(nil) }
+        }
+        .buttonStyle(.plain)
+        .padding(14)
+        .frame(width: 300)
+    }
+}

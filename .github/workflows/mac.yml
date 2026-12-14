@@ -1,0 +1,29 @@
+name: Build Mac app
+on:
+  push:
+    branches: [main]
+    paths: ["mac/**", ".github/workflows/mac.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cd mac
+          chmod +x build.sh
+          UNIVERSAL=1 ./build.sh
+          ditto -c -k --keepParent build/PhoneBridge.app PhoneBridge-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhoneBridge-mac
+          path: mac/PhoneBridge-mac.zip
+      - name: Publish download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest mac/PhoneBridge-mac.zip --title "PhoneBridge for Mac" --notes "Built from ${GITHUB_SHA::7}"
