@@ -27,10 +27,15 @@ import android.os.Looper
 import android.provider.CallLog
 import android.provider.ContactsContract
 import android.provider.Telephony
+import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
 import android.telephony.PhoneStateListener
 import android.telephony.SmsManager
+import android.telephony.SubscriptionInfo
+import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
+import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -51,6 +56,8 @@ class BridgeService : Service() {
     companion object {
         const val DEFAULT_PORT = 47821
         private const val SERVICE_TYPE = "_phonebridge._tcp"
+        private const val TAG = "PhoneBridge"
+        private const val SMS_SENT = "com.phonebridge.app.SMS_SENT"
 
         @Volatile var instance: BridgeService? = null
         @Volatile var status: String = "Not running"
@@ -77,6 +84,8 @@ class BridgeService : Service() {
     private var discovering = false
     private var lastNumber = ""
     private var lastCallState = "idle"
+    private var outgoing = false
+    private var smsRequest = 0
     private var lastBattery = -1
     private var lastCharging = false
     private var ringtone: Ringtone? = null
@@ -120,6 +129,7 @@ class BridgeService : Service() {
         try { contentResolver.unregisterContentObserver(callObserver) } catch (_: Exception) {}
         try { contentResolver.unregisterContentObserver(contactObserver) } catch (_: Exception) {}
         try { unregisterReceiver(stateReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(smsSentReceiver) } catch (_: Exception) {}
         try {
             @Suppress("DEPRECATION")
             getSystemService(TelephonyManager::class.java).listen(phoneListener, PhoneStateListener.LISTEN_NONE)
@@ -162,17 +172,32 @@ class BridgeService : Service() {
         while (running) {
             val p = prefs()
             val code = p.getString("code", "") ?: ""
-            val host = (p.getString("manual_host", "") ?: "").ifBlank { p.getString("host", "") ?: "" }
             val port = p.getInt("port", DEFAULT_PORT)
-            if (code.isBlank()) { setStatus("Enter the pairing code from your Mac", false); pause(5000); continue }
-            if (host.isBlank()) { setStatus("Looking for your Mac on this Wi-Fi…", false); pause(4000); continue }
+            // Every address we know for the Mac: typed by hand, the last one that worked,
+            // found on the Wi-Fi, and the ones from the QR code.
+            val hosts = (listOf(p.getString("manual_host", ""), p.getString("last_host", ""), p.getString("host", "")) +
+                (p.getString("qr_hosts", "") ?: "").split(","))
+                .map { (it ?: "").trim() }.filter { it.isNotEmpty() }.distinct()
+            if (code.isBlank()) { setStatus("Scan the QR code shown on your Mac", false); pause(5000); continue }
+            if (hosts.isEmpty()) { setStatus("Looking for your Mac on this Wi-Fi…", false); pause(4000); continue }
 
             var welcomed = false
             var reached = false
             try {
-                if (!connected) setStatus("Connecting to $host…", false)
-                val s = Socket()
-                s.connect(InetSocketAddress(host, port), 5000)
+                if (!connected) setStatus("Connecting to your Mac…", false)
+                var s: Socket? = null
+                var host = ""
+                for (h in hosts) {
+                    try {
+                        val t = Socket()
+                        t.connect(InetSocketAddress(h, port), 2500)
+                        s = t
+                        host = h
+                        break
+                    } catch (_: Exception) {
+                    }
+                }
+                if (s == null) throw IOException("no host reachable")
                 reached = true
                 s.tcpNoDelay = true
                 s.keepAlive = true
@@ -192,24 +217,26 @@ class BridgeService : Service() {
                     val msg = JSONObject(String(Crypto.open(k, buf), Charsets.UTF_8))
                     if (!welcomed) {
                         welcomed = true
+                        prefs().edit().putString("last_host", host).apply()
                         setStatus("Connected to " + msg.optString("name", "Mac"), true)
                         syncAll()
                     }
                     handle(msg)
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.i(TAG, "link closed: $e")
             } finally {
                 closeSocket()
             }
             if (!running) break
             setStatus(
                 when {
-                    reached && !welcomed -> "Mac refused the connection — check the pairing code"
+                    reached && !welcomed -> "Mac refused the connection — scan the QR code again"
                     reached -> "Reconnecting…"
                     else -> "Mac not reachable — same Wi-Fi? Is PhoneBridge open on the Mac?"
                 }, false
             )
-            pause(3000)
+            pause(if (reached && welcomed) 1000 else 3000)
         }
     }
 
@@ -285,6 +312,15 @@ class BridgeService : Service() {
             .put("battery", bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
             .put("charging", bm.isCharging)
             .put("ringer", ringer)
+            .put("sims", JSONArray(subs().map { "SIM ${it.simSlotIndex + 1} · ${it.displayName ?: it.carrierName ?: ""}" }))
+    }
+
+    /** Active SIM cards, in slot order. Empty without the Phone permission. */
+    private fun subs(): List<SubscriptionInfo> = try {
+        getSystemService(SubscriptionManager::class.java).activeSubscriptionInfoList
+            ?.sortedBy { it.simSlotIndex } ?: emptyList()
+    } catch (_: Exception) {
+        emptyList()
     }
 
     private fun syncAll() {
@@ -293,7 +329,7 @@ class BridgeService : Service() {
             send(JSONObject().put("t", "contacts").put("items", PhoneData.contacts(this)))
             send(JSONObject().put("t", "sms_list").put("items", PhoneData.sms(this)))
             send(JSONObject().put("t", "call_log").put("items", PhoneData.callLog(this)))
-            send(JSONObject().put("t", "call").put("state", lastCallState).put("number", lastNumber).put("name", PhoneData.nameFor(lastNumber)))
+            send(JSONObject().put("t", "call").put("state", lastCallState).put("outgoing", outgoing).put("number", lastNumber).put("name", PhoneData.nameFor(lastNumber)))
         }
     }
 
@@ -346,17 +382,19 @@ class BridgeService : Service() {
                 }
                 TelephonyManager.CALL_STATE_OFFHOOK -> {
                     if (!phoneNumber.isNullOrBlank()) lastNumber = phoneNumber
+                    if (lastCallState == "idle") outgoing = true
                     lastCallState = "active"
                 }
                 else -> {
                     lastCallState = "idle"
                 }
             }
+            Log.i(TAG, "call state $lastCallState outgoing=$outgoing")
             send(
-                JSONObject().put("t", "call").put("state", lastCallState)
+                JSONObject().put("t", "call").put("state", lastCallState).put("outgoing", outgoing)
                     .put("number", lastNumber).put("name", PhoneData.nameFor(lastNumber))
             )
-            if (lastCallState == "idle") lastNumber = ""
+            if (lastCallState == "idle") { lastNumber = ""; outgoing = false }
         }
     }
 
@@ -370,6 +408,8 @@ class BridgeService : Service() {
             val f = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
             f.addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
             registerReceiver(stateReceiver, f)
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(smsSentReceiver, IntentFilter(SMS_SENT), Context.RECEIVER_NOT_EXPORTED)
+            else registerReceiver(smsSentReceiver, IntentFilter(SMS_SENT))
         }
         if (!phoneListenerOn) {
             try {
@@ -385,54 +425,127 @@ class BridgeService : Service() {
     // ---------------------------------------------------------------- Mac -> phone
 
     private fun handle(msg: JSONObject) {
-        when (msg.optString("t")) {
+        val t = msg.optString("t")
+        if (t != "ping") Log.i(TAG, "command from Mac: $t")
+        when (t) {
             "ping" -> send(JSONObject().put("t", "pong"))
             "sync" -> syncAll()
-            "dial" -> main.post { dial(msg.optString("number")) }
-            "answer" -> main.post { callAction { it.acceptRingingCall() } }
-            "hangup" -> main.post { callAction { it.endCall() } }
-            "send_sms" -> workPool.execute { sendSms(msg.optString("address"), msg.optString("body")) }
+            "dial" -> main.post { dial(msg.optString("number"), msg.optInt("sim", -1)) }
+            "answer" -> main.post { callAction("answer") { it.acceptRingingCall() } }
+            "hangup" -> main.post { callAction("end") { it.endCall() } }
+            "send_sms" -> workPool.execute { sendSms(msg.optString("address"), msg.optString("body"), msg.optInt("sim", -1)) }
             "dismiss_notif" -> try { NotifListener.instance?.cancelNotification(msg.optString("key")) } catch (_: Exception) {}
             "find_phone" -> main.post { findPhone() }
         }
     }
 
-    private fun fail(what: String, e: Exception) {
-        send(JSONObject().put("t", "error").put("message", "$what: ${e.message ?: e.javaClass.simpleName}"))
+    private fun fail(what: String, e: Exception?) {
+        Log.w(TAG, what, e)
+        val detail = e?.let { ": ${it.message ?: it.javaClass.simpleName}" } ?: ""
+        send(JSONObject().put("t", "error").put("message", what + detail))
     }
 
-    private fun dial(number: String) {
-        if (number.isBlank()) return
+    /**
+     * Picks the SIM for a call. Without this a two-SIM phone shows a "choose SIM" box on its
+     * own screen and the call never starts from the Mac.
+     */
+    private fun callAccount(tm: TelecomManager, sim: Int): PhoneAccountHandle? {
         try {
-            lastNumber = number
-            getSystemService(TelecomManager::class.java).placeCall(Uri.fromParts("tel", number, null), Bundle())
+            val accounts = tm.callCapablePhoneAccounts
+            val list = subs()
+            if (sim in list.indices) {
+                val subId = list[sim].subscriptionId
+                val tel = getSystemService(TelephonyManager::class.java)
+                val match = accounts.firstOrNull { h ->
+                    try {
+                        (Build.VERSION.SDK_INT >= 30 && tel.getSubscriptionId(h) == subId) || h.id == subId.toString()
+                    } catch (_: Exception) {
+                        false
+                    }
+                } ?: accounts.getOrNull(sim)
+                if (match != null) return match
+            }
+            return tm.getDefaultOutgoingPhoneAccount("tel") ?: accounts.firstOrNull()
         } catch (e: Exception) {
-            fail("Could not place the call (allow the Phone permission on the phone)", e)
+            Log.w(TAG, "no phone account", e)
+            return null
+        }
+    }
+
+    private fun dial(number: String, sim: Int) {
+        if (number.isBlank()) return
+        val uri = Uri.fromParts("tel", number, null)
+        try {
+            val tm = getSystemService(TelecomManager::class.java)
+            val extras = Bundle()
+            callAccount(tm, sim)?.let { extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, it) }
+            lastNumber = number
+            tm.placeCall(uri, extras)
+            Log.i(TAG, "placeCall sent, sim=$sim account=${extras.containsKey(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE)}")
+            send(JSONObject().put("t", "dial_ok").put("number", number))
+        } catch (e: Exception) {
+            try {
+                startActivity(Intent(Intent.ACTION_CALL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                send(JSONObject().put("t", "dial_ok").put("number", number))
+            } catch (e2: Exception) {
+                fail("The phone could not start the call. Open PhoneBridge on the phone and allow the Phone permission", e)
+            }
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun callAction(action: (TelecomManager) -> Unit) {
+    private fun callAction(name: String, action: (TelecomManager) -> Any?) {
         try {
-            action(getSystemService(TelecomManager::class.java))
+            val r = action(getSystemService(TelecomManager::class.java))
+            Log.i(TAG, "call $name -> $r")
+            if (r == false) fail("The phone would not $name the call", null)
         } catch (e: Exception) {
-            fail("Could not control the call (allow the Phone permission on the phone)", e)
+            fail("Could not $name the call. Open PhoneBridge on the phone and allow the Phone permission", e)
         }
     }
 
-    private fun sendSms(address: String, body: String) {
+    private val smsSentReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val ok = resultCode == android.app.Activity.RESULT_OK
+            Log.i(TAG, "sms sent result=$resultCode")
+            send(JSONObject().put("t", "sms_sent").put("address", intent.getStringExtra("address") ?: "").put("ok", ok))
+            if (ok) main.postDelayed(smsSync, 800)
+            else fail("The text was not sent (code $resultCode). Check the SIM balance or signal", null)
+        }
+    }
+
+    private fun sendSms(address: String, body: String, sim: Int) {
         if (address.isBlank() || body.isBlank()) return
         try {
+            val list = subs()
+            var subId = if (sim in list.indices) list[sim].subscriptionId else SubscriptionManager.getDefaultSmsSubscriptionId()
+            if (subId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                subId = list.firstOrNull()?.subscriptionId ?: SubscriptionManager.INVALID_SUBSCRIPTION_ID
+            }
             @Suppress("DEPRECATION")
-            val sms = if (Build.VERSION.SDK_INT >= 31) getSystemService(SmsManager::class.java) else SmsManager.getDefault()
+            val sms = when {
+                subId == SubscriptionManager.INVALID_SUBSCRIPTION_ID ->
+                    if (Build.VERSION.SDK_INT >= 31) getSystemService(SmsManager::class.java) else SmsManager.getDefault()
+                Build.VERSION.SDK_INT >= 31 -> getSystemService(SmsManager::class.java).createForSubscriptionId(subId)
+                else -> SmsManager.getSmsManagerForSubscriptionId(subId)
+            }
+            val sent = PendingIntent.getBroadcast(
+                this, ++smsRequest, Intent(SMS_SENT).setPackage(packageName).putExtra("address", address),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT
+            )
             val parts = sms.divideMessage(body)
-            if (parts.size > 1) sms.sendMultipartTextMessage(address, null, parts, null, null)
-            else sms.sendTextMessage(address, null, body, null, null)
-            send(JSONObject().put("t", "sms_sent").put("address", address).put("ok", true))
-            main.postDelayed(smsSync, 1500)
+            if (parts.size > 1) {
+                val intents = ArrayList<PendingIntent?>()
+                intents.add(sent)
+                repeat(parts.size - 1) { intents.add(null) }
+                sms.sendMultipartTextMessage(address, null, parts, intents, null)
+            } else {
+                sms.sendTextMessage(address, null, body, sent, null)
+            }
+            Log.i(TAG, "sms handed to SIM sub=$subId parts=${parts.size}")
         } catch (e: Exception) {
             send(JSONObject().put("t", "sms_sent").put("address", address).put("ok", false))
-            fail("Could not send the text (allow the SMS permission on the phone)", e)
+            fail("Could not send the text. Open PhoneBridge on the phone and allow the SMS permission", e)
         }
     }
 

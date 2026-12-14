@@ -22,13 +22,15 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 
 class MainActivity : Activity() {
 
-    private val bg = Color.parseColor("#0E1116")
-    private val card = Color.parseColor("#171B22")
-    private val field = Color.parseColor("#0E1116")
-    private val accent = Color.parseColor("#4F8CFF")
+    private val bg = Color.parseColor("#0F0B1E")
+    private val card = Color.parseColor("#1B1533")
+    private val field = Color.parseColor("#120D26")
+    private val accent = Color.parseColor("#7C5CFF")
+    private val soft = Color.parseColor("#2A2148")
     private val green = Color.parseColor("#3DDC84")
     private val amber = Color.parseColor("#FFB454")
     private val textDim = Color.parseColor("#9AA4B2")
@@ -110,7 +112,9 @@ class MainActivity : Activity() {
         // Pairing
         val pair = cardLayout()
         pair.addView(label("Pair with your Mac", 18f, bold = true))
-        pair.addView(label("Open PhoneBridge on the Mac → Settings, and type the pairing code shown there.", 14f, textDim))
+        pair.addView(label("Open PhoneBridge on the Mac and scan the QR code it shows. That is all.", 14f, textDim))
+        pair.addView(button("Scan QR code", accent) { startActivityForResult(Intent(this, ScanActivity::class.java), 7) })
+        pair.addView(label("Or type the code by hand", 13f, textDim).apply { setPadding(0, dp(16), 0, 0) })
         codeEdit = input("XXXX-XXXX-XXXX").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             typeface = Typeface.MONOSPACE
@@ -125,7 +129,7 @@ class MainActivity : Activity() {
         pair.addView(label("Leave the IP empty: the Mac is found automatically on the same Wi-Fi.", 13f, textDim).apply {
             setPadding(0, dp(8), 0, 0)
         })
-        pair.addView(button("Connect", accent) { connect() })
+        pair.addView(button("Connect", soft) { connect() })
         root.addView(pair)
 
         // Permissions
@@ -134,10 +138,10 @@ class MainActivity : Activity() {
         permList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, 0) }
         perms.addView(permList)
         perms.addView(button("Allow calls, SMS and contacts", accent) { requestPermissions(runtimePerms, 1) })
-        perms.addView(button("Allow notification access", Color.parseColor("#2A313C")) {
+        perms.addView(button("Allow notification access", soft) {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
-        perms.addView(button("Keep running in background", Color.parseColor("#2A313C")) {
+        perms.addView(button("Keep running in background", soft) {
             try {
                 startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
             } catch (_: Exception) {
@@ -155,6 +159,40 @@ class MainActivity : Activity() {
             fitsSystemWindows = true
             addView(root, ViewGroup.LayoutParams(-1, -2))
         })
+        applyPairing(intent?.dataString)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 7 && resultCode == RESULT_OK) applyPairing(data?.getStringExtra("text"))
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        applyPairing(intent.dataString)
+    }
+
+    /** Reads phonebridge://pair?c=CODE&h=ip,ip&p=port from the Mac's QR code and connects. */
+    private fun applyPairing(text: String?) {
+        if (text.isNullOrBlank()) return
+        val uri = try { Uri.parse(text) } catch (_: Exception) { null }
+        val code = Crypto.normalize(uri?.getQueryParameter("c") ?: "")
+        if (uri?.scheme != "phonebridge" || code.isEmpty()) {
+            Toast.makeText(this, "That is not a PhoneBridge code", Toast.LENGTH_LONG).show()
+            return
+        }
+        prefs().edit()
+            .putString("code", code)
+            .putString("qr_hosts", uri.getQueryParameter("h") ?: "")
+            .putInt("port", uri.getQueryParameter("p")?.toIntOrNull() ?: BridgeService.DEFAULT_PORT)
+            .putString("manual_host", "")
+            .remove("last_host")
+            .apply()
+        codeEdit.setText(code)
+        hostEdit.setText("")
+        Toast.makeText(this, "Code scanned. Connecting…", Toast.LENGTH_SHORT).show()
+        startForegroundService(Intent(this, BridgeService::class.java).putExtra("reconnect", true))
+        refresh()
     }
 
     private fun connect() {

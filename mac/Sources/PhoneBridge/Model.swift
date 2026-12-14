@@ -1,4 +1,6 @@
 import AppKit
+import CoreImage
+import CoreImage.CIFilterBuiltins
 import Foundation
 import SwiftUI
 import UserNotifications
@@ -51,12 +53,65 @@ struct CallInfo: Equatable {
     var number: String
     var name: String
     var since: Date
+    var outgoing = false
     var title: String { name.isEmpty ? (number.isEmpty ? "Unknown caller" : number) : name }
 }
 
 func phoneKey(_ number: String) -> String {
     let digits = number.filter { $0.isNumber }
     return digits.count > 10 ? String(digits.suffix(10)) : digits
+}
+
+/// A soft repeating chime for incoming calls, made in memory so the app needs no sound file.
+enum Ringtone {
+    static let sound: NSSound? = {
+        let rate = 44100.0
+        let notes: [(Double, Double)] = [
+            (880.0, 0.0), (1108.73, 0.15), (1318.51, 0.30), (1760.0, 0.45),
+            (1318.51, 0.85), (1760.0, 1.0),
+        ]
+        let total = Int(rate * 2.8)
+        var samples = [Double](repeating: 0, count: total)
+        for note in notes {
+            let freq = note.0
+            let first = Int(note.1 * rate)
+            let length = Int(0.8 * rate)
+            for i in 0..<length {
+                let idx = first + i
+                if idx >= total { break }
+                let t = Double(i) / rate
+                let env = min(1.0, t / 0.004) * exp(-t * 5.5)
+                samples[idx] += (sin(2.0 * Double.pi * freq * t) * 0.26 + sin(4.0 * Double.pi * freq * t) * 0.05) * env
+            }
+        }
+        var data = Data()
+        func u32(_ v: UInt32) { var x = v.littleEndian; data.append(Data(bytes: &x, count: 4)) }
+        func u16(_ v: UInt16) { var x = v.littleEndian; data.append(Data(bytes: &x, count: 2)) }
+        data.append(Data("RIFF".utf8)); u32(UInt32(36 + total * 2))
+        data.append(Data("WAVEfmt ".utf8)); u32(16); u16(1); u16(1); u32(44100); u32(88200); u16(2); u16(16)
+        data.append(Data("data".utf8)); u32(UInt32(total * 2))
+        for s in samples {
+            let clipped = max(-1.0, min(1.0, s))
+            u16(UInt16(bitPattern: Int16(clipped * 32767.0)))
+        }
+        let sound = NSSound(data: data)
+        sound?.loops = true
+        return sound
+    }()
+}
+
+/// A sharp QR code image for the pairing link.
+func qrImage(_ text: String, side: CGFloat) -> NSImage? {
+    let filter = CIFilter.qrCodeGenerator()
+    filter.message = Data(text.utf8)
+    filter.correctionLevel = "M"
+    guard let output = filter.outputImage, output.extent.width > 0 else { return nil }
+    let scale = side * 2 / output.extent.width
+    let scaled = output.samplingNearest().transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+    let rep = NSCIImageRep(ciImage: scaled)
+    let image = NSImage(size: NSSize(width: side, height: side))
+    image.addRepresentation(rep)
+    return image
 }
 
 /// Everything the Mac knows about the phone. All changes happen on the main thread.
@@ -69,6 +124,11 @@ final class AppModel: ObservableObject {
     @Published var battery = -1
     @Published var charging = false
     @Published var ringer = "normal"
+    @Published var sims: [String] = []
+    /// -1 = let the phone use its default SIM, otherwise the SIM slot index.
+    @Published var simChoice: Int {
+        didSet { UserDefaults.standard.set(simChoice, forKey: "simChoice") }
+    }
 
     @Published var conversations: [Conversation] = []
     @Published var pending: [SMS] = []
@@ -93,7 +153,7 @@ final class AppModel: ObservableObject {
     private var smsPrimed = false
     private var lastSeen = Date()
     private var pingTimer: Timer?
-    private var ringTimer: Timer?
+    private var dialTimer: Timer?
     private var pendingID = -1
     private var started = false
 
@@ -106,6 +166,7 @@ final class AppModel: ObservableObject {
             d.set(fresh, forKey: "code")
             code = fresh
         }
+        simChoice = d.object(forKey: "simChoice") as? Int ?? -1
         mirrorNotifs = d.object(forKey: "mirrorNotifs") as? Bool ?? true
         bluetoothAddress = d.string(forKey: "bluetoothAddress") ?? ""
     }
@@ -159,18 +220,22 @@ final class AppModel: ObservableObject {
         return k.isEmpty ? "" : (names[k] ?? "")
     }
 
+    /// The link the phone reads from the QR code: pairing code plus every address of this Mac.
+    var pairingLink: String {
+        let hosts = localIPv4Addresses().joined(separator: ",")
+        return "phonebridge://pair?c=\(BridgeCrypto.normalize(code))&h=\(hosts)&p=\(BridgeServer.port)"
+    }
+
     private func setCall(_ new: CallInfo?) {
         call = new
+        if new?.state != "dialing" {
+            dialTimer?.invalidate()
+            dialTimer = nil
+        }
         if new?.state == "ringing" {
-            if ringTimer == nil {
-                NSSound(named: "Submarine")?.play()
-                ringTimer = Timer.scheduledTimer(withTimeInterval: 2.2, repeats: true) { _ in
-                    NSSound(named: "Submarine")?.play()
-                }
-            }
+            if Ringtone.sound?.isPlaying != true { Ringtone.sound?.play() }
         } else {
-            ringTimer?.invalidate()
-            ringTimer = nil
+            Ringtone.sound?.stop()
         }
     }
 
@@ -222,7 +287,8 @@ final class AppModel: ObservableObject {
                 var n = str(msg["name"])
                 if n.isEmpty { n = name(for: number) }
                 let since = call?.state == state ? (call?.since ?? Date()) : Date()
-                setCall(CallInfo(state: state, number: number, name: n, since: since))
+                let out = (msg["outgoing"] as? Bool) ?? (call?.outgoing ?? false)
+                setCall(CallInfo(state: state, number: number, name: n, since: since, outgoing: out))
             }
         case "notif":
             let n = PhoneNotif(id: str(msg["key"]), app: str(msg["app"]), title: str(msg["title"]),
@@ -236,6 +302,8 @@ final class AppModel: ObservableObject {
             notifs.removeAll { $0.id == str(msg["key"]) }
         case "sms_sent":
             if (msg["ok"] as? Bool) == false { pending.removeAll() }
+        case "dial_ok":
+            break
         case "error":
             lastError = str(msg["message"])
             if call?.state == "dialing" { setCall(nil) }
@@ -248,6 +316,10 @@ final class AppModel: ObservableObject {
         battery = int(msg["battery"])
         charging = (msg["charging"] as? Bool) ?? false
         ringer = str(msg["ringer"])
+        if let list = msg["sims"] as? [String] {
+            sims = list
+            if simChoice >= list.count { simChoice = -1 }
+        }
     }
 
     private func applySMS(_ items: [[String: Any]]) {
@@ -286,28 +358,41 @@ final class AppModel: ObservableObject {
         let number = raw.trimmingCharacters(in: .whitespaces)
         guard !number.isEmpty else { return }
         if connected {
-            server.send(["t": "dial", "number": number])
+            server.send(["t": "dial", "number": number, "sim": simChoice])
         } else if !handsFree.dial(number) {
-            lastError = "Your phone is not connected."
+            lastError = "Your phone is not connected. Open PhoneBridge on the phone and check it says Connected."
             return
         }
-        setCall(CallInfo(state: "dialing", number: number, name: name(for: number), since: Date()))
+        setCall(CallInfo(state: "dialing", number: number, name: name(for: number), since: Date(), outgoing: true))
+        // If the phone never reports the call, stop showing "Calling…" and say why.
+        dialTimer?.invalidate()
+        dialTimer = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { [weak self] _ in
+            guard let self = self, self.call?.state == "dialing" else { return }
+            self.setCall(nil)
+            self.lastError = "The phone did not start the call. Unlock the phone once and check PhoneBridge there has the Phone permission."
+        }
     }
 
     func answer() {
         if connected { server.send(["t": "answer"]) } else { _ = handsFree.accept() }
+        // Show the change at once; the phone confirms a moment later.
+        if var c = call, c.state == "ringing" {
+            c.state = "active"
+            c.since = Date()
+            setCall(c)
+        }
     }
 
     func hangUp() {
         if connected { server.send(["t": "hangup"]) } else { _ = handsFree.end() }
-        if call?.state == "dialing" || !connected { setCall(nil) }
+        setCall(nil)
     }
 
     func sendSMS(to address: String, body: String) {
         let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !address.isEmpty, !text.isEmpty else { return }
         guard connected else { lastError = "Your phone is not connected."; return }
-        server.send(["t": "send_sms", "address": address, "body": text])
+        server.send(["t": "send_sms", "address": address, "body": text, "sim": simChoice])
         pendingID -= 1
         pending.append(SMS(id: pendingID, address: address, name: "", body: text, date: Date(), type: 2, thread: 0, pending: true))
     }

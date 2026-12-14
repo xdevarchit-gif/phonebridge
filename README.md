@@ -74,3 +74,10 @@ Without this step you still answer, decline and dial from the Mac, and talk on t
 ## Rebuilding the Android app
 
 Open the `android` folder in Android Studio, or run `./gradlew assembleDebug` inside it.
+
+
+## Pairing with the QR code
+
+Open PhoneBridge on the Mac: the Home page shows a QR code while no phone is connected (it is also in Settings). On the phone tap **Scan QR code** and point the camera at it. The code carries the pairing code and the Mac's addresses, so nothing has to be typed.
+
+Two SIM cards: Mac → Settings → "SIM for calls and texts from the Mac" picks which SIM is used.

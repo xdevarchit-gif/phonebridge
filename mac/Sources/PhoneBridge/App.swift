@@ -34,9 +34,10 @@ struct PhoneBridgeApp: App {
         Window("PhoneBridge", id: "main") {
             ContentView()
                 .environmentObject(model)
-                .frame(minWidth: 860, minHeight: 540)
+                .frame(minWidth: 940, minHeight: 600)
         }
-        .defaultSize(width: 1000, height: 660)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1080, height: 700)
 
         MenuBarExtra {
             MenuBarView().environmentObject(model)
@@ -54,7 +55,18 @@ struct MenuBarView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            PhoneStatusView()
+            HStack(spacing: 8) {
+                Circle().fill(model.connected ? Color.green : Color.orange).frame(width: 9, height: 9)
+                Text(model.connected ? (model.phoneName.isEmpty ? "Phone connected" : model.phoneName) : "Phone not connected")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+                if model.connected && model.battery >= 0 {
+                    Text("\(model.battery)%").font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+                if model.connected && model.ringer != "normal" {
+                    Image(systemName: "bell.slash.fill").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+            }
 
             if let call = model.call {
                 HStack {
