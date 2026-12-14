@@ -954,17 +954,6 @@ struct SettingsView: View {
                 LabeledContent("This Mac's address", value: addresses.isEmpty ? "No network" : addresses.joined(separator: ", "))
             }
 
-            if model.sims.count > 1 {
-                SwiftUI.Section("SIM for calls and texts from the Mac") {
-                    Picker("Use", selection: $model.simChoice) {
-                        Text("The phone's default SIM").tag(-1)
-                        ForEach(model.sims.indices, id: \.self) { i in
-                            Text(model.sims[i]).tag(i)
-                        }
-                    }
-                }
-            }
-
             SwiftUI.Section("Talk on the Mac (Bluetooth)") {
                 Picker("Phone", selection: Binding(
                     get: { model.bluetoothAddress },

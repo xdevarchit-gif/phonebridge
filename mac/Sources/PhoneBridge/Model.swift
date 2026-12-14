@@ -358,7 +358,7 @@ final class AppModel: ObservableObject {
         let number = raw.trimmingCharacters(in: .whitespaces)
         guard !number.isEmpty else { return }
         if connected {
-            server.send(["t": "dial", "number": number, "sim": simChoice])
+            server.send(["t": "dial", "number": number])
         } else if !handsFree.dial(number) {
             lastError = "Your phone is not connected. Open PhoneBridge on the phone and check it says Connected."
             return
@@ -392,7 +392,7 @@ final class AppModel: ObservableObject {
         let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !address.isEmpty, !text.isEmpty else { return }
         guard connected else { lastError = "Your phone is not connected."; return }
-        server.send(["t": "send_sms", "address": address, "body": text, "sim": simChoice])
+        server.send(["t": "send_sms", "address": address, "body": text])
         pendingID -= 1
         pending.append(SMS(id: pendingID, address: address, name: "", body: text, date: Date(), type: 2, thread: 0, pending: true))
     }

@@ -483,6 +483,20 @@ class BridgeService : Service() {
             tm.placeCall(uri, extras)
             Log.i(TAG, "placeCall sent, sim=$sim account=${extras.containsKey(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE)}")
             send(JSONObject().put("t", "dial_ok").put("number", number))
+            // Some phones ignore the request while the app is in the background: try the plain way too.
+            main.postDelayed({
+                if (lastCallState == "idle") {
+                    Log.w(TAG, "call did not start, trying ACTION_CALL")
+                    try {
+                        startActivity(Intent(Intent.ACTION_CALL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (e: Exception) {
+                        Log.w(TAG, "ACTION_CALL failed", e)
+                    }
+                }
+            }, 2500)
+            main.postDelayed({
+                if (lastCallState == "idle") fail("The phone did not start the call. Unlock it and open PhoneBridge once, then try again", null)
+            }, 7000)
         } catch (e: Exception) {
             try {
                 startActivity(Intent(Intent.ACTION_CALL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
