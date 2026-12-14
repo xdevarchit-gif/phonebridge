@@ -102,8 +102,9 @@ final class AppModel: ObservableObject {
         if let saved = d.string(forKey: "code"), !saved.isEmpty {
             code = saved
         } else {
-            code = BridgeCrypto.newCode()
-            d.set(code, forKey: "code")
+            let fresh = BridgeCrypto.newCode()
+            d.set(fresh, forKey: "code")
+            code = fresh
         }
         mirrorNotifs = d.object(forKey: "mirrorNotifs") as? Bool ?? true
         bluetoothAddress = d.string(forKey: "bluetoothAddress") ?? ""
